@@ -36,17 +36,18 @@ func (h *Handler) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 
 	q := r.Question[0]
 
-	// Log the query in concise format
-	qtype := dns.TypeToString[q.Qtype]
-	logInfo("Query: %s %s", qtype, q.Name)
-
 	// Only handle A and AAAA records
 	if q.Qtype != dns.TypeA && q.Qtype != dns.TypeAAAA {
-		log.Printf("[ERROR] Unsupported query type: %d", q.Qtype)
+		// サポート外のクエリタイプは静かに処理（ログを出さない）
+		logDebug("[Handler] Unsupported query type %d for %s, returning NotImplemented", q.Qtype, q.Name)
 		msg.Rcode = dns.RcodeNotImplemented
 		w.WriteMsg(msg)
 		return
 	}
+
+	// Log the query in concise format (A/AAAAのみ)
+	qtype := dns.TypeToString[q.Qtype]
+	logInfo("Query: %s %s", qtype, q.Name)
 
 	// Resolve the query
 	records, err := h.resolver.Resolve(q.Name, q.Qtype)
