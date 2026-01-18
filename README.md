@@ -135,6 +135,12 @@ sample-dns/
 ```bash
 # DNSサーバーのポート（デフォルト: 53）
 DNS_PORT=5353 ./dns-server
+
+# ログレベル（デフォルト: quiet）
+# quiet: クエリと結果のみ表示（簡潔）
+# verbose: すべての詳細ログを表示（デバッグ用）
+LOG_LEVEL=quiet ./dns-server
+LOG_LEVEL=verbose ./dns-server
 ```
 
 ## 制限事項

@@ -3,7 +3,6 @@ package dns
 import (
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 
@@ -49,7 +48,7 @@ func (r *Resolver) Resolve(domain string, qtype uint16) ([]dns.RR, error) {
 
 	// 1. Check local record store first
 	if records, found := r.recordStore.Get(domain, qtype); found {
-		log.Printf("[Resolver] Found in local record store: %s (%d)", domain, qtype)
+		logDebug("[Resolver] Found in local record store: %s (%d)", domain, qtype)
 		rrs := make([]dns.RR, len(records))
 		for i, record := range records {
 			rrs[i] = record.ToRR()
@@ -59,12 +58,12 @@ func (r *Resolver) Resolve(domain string, qtype uint16) ([]dns.RR, error) {
 
 	// 2. Check cache
 	if records, found := r.cache.Get(domain, qtype); found {
-		log.Printf("[Resolver] Cache hit: %s (%d)", domain, qtype)
+		logDebug("[Resolver] Cache hit: %s (%d)", domain, qtype)
 		return records, nil
 	}
 
 	// 3. Perform recursive resolution
-	log.Printf("[Resolver] Starting recursive resolution for: %s (%d)", domain, qtype)
+	logDebug("[Resolver] Starting recursive resolution for: %s (%d)", domain, qtype)
 	return r.recursiveResolve(domain, qtype, 0)
 }
 
@@ -77,7 +76,7 @@ func (r *Resolver) recursiveResolve(domain string, qtype uint16, depth int) ([]d
 
 	// Start from a random root server
 	nameserver := GetRandomRootServer() + ":53"
-	log.Printf("[Resolver] Starting from root server: %s", nameserver)
+	logDebug("[Resolver] Starting from root server: %s", nameserver)
 
 	return r.iterativeQuery(domain, qtype, nameserver, depth)
 }
@@ -88,7 +87,7 @@ func (r *Resolver) iterativeQuery(domain string, qtype uint16, nameserver string
 		return nil, ErrMaxDepth
 	}
 
-	log.Printf("[Resolver] Querying %s for %s (type %d)", nameserver, domain, qtype)
+	logDebug("[Resolver] Querying %s for %s (type %d)", nameserver, domain, qtype)
 
 	// Create DNS query message
 	m := new(dns.Msg)
@@ -105,7 +104,7 @@ func (r *Resolver) iterativeQuery(domain string, qtype uint16, nameserver string
 		}
 		response, _, err = tcpClient.Exchange(m, nameserver)
 		if err != nil {
-			log.Printf("[Resolver] Query failed: %v", err)
+			logDebug("[Resolver] Query failed: %v", err)
 			return nil, ErrServerFailure
 		}
 	}
@@ -121,7 +120,7 @@ func (r *Resolver) iterativeQuery(domain string, qtype uint16, nameserver string
 
 	// If we have answers, cache and return them
 	if len(response.Answer) > 0 {
-		log.Printf("[Resolver] Got %d answers from %s", len(response.Answer), nameserver)
+		logDebug("[Resolver] Got %d answers from %s", len(response.Answer), nameserver)
 
 		// Filter answers to only include the requested type
 		var filteredAnswers []dns.RR
@@ -144,7 +143,7 @@ func (r *Resolver) iterativeQuery(domain string, qtype uint16, nameserver string
 
 	// If no answers but we have NS records in authority section, follow them
 	if len(response.Ns) > 0 {
-		log.Printf("[Resolver] Got %d NS records, following referral", len(response.Ns))
+		logDebug("[Resolver] Got %d NS records, following referral", len(response.Ns))
 
 		// Find NS records
 		var nsRecords []*dns.NS
@@ -163,7 +162,7 @@ func (r *Resolver) iterativeQuery(domain string, qtype uint16, nameserver string
 
 		// If we couldn't find IP in additional section, resolve the NS name
 		if nsIP == "" {
-			log.Printf("[Resolver] Resolving NS name: %s", nsRecords[0].Ns)
+			logDebug("[Resolver] Resolving NS name: %s", nsRecords[0].Ns)
 			nsAddrs, err := r.iterativeQuery(nsRecords[0].Ns, dns.TypeA, GetRandomRootServer()+":53", depth+1)
 			if err != nil {
 				return nil, err
@@ -180,7 +179,16 @@ func (r *Resolver) iterativeQuery(domain string, qtype uint16, nameserver string
 		}
 
 		// Query the next nameserver
-		return r.iterativeQuery(domain, qtype, nsIP+":53", depth+1)
+		// IPv6アドレスの場合は角括弧で囲む
+		var nameserverWithPort string
+		if strings.Contains(nsIP, ":") {
+			// IPv6アドレス
+			nameserverWithPort = "[" + nsIP + "]:53"
+		} else {
+			// IPv4アドレス
+			nameserverWithPort = nsIP + ":53"
+		}
+		return r.iterativeQuery(domain, qtype, nameserverWithPort, depth+1)
 	}
 
 	// No answers and no referrals
@@ -188,21 +196,24 @@ func (r *Resolver) iterativeQuery(domain string, qtype uint16, nameserver string
 }
 
 // findNSIP finds an IP address for a nameserver from additional records
+// Prioritizes IPv4 over IPv6
 func (r *Resolver) findNSIP(nsName string, additional []dns.RR) string {
 	// Ensure nsName ends with dot
 	if len(nsName) > 0 && nsName[len(nsName)-1] != '.' {
 		nsName = nsName + "."
 	}
 
+	// First pass: look for IPv4 addresses (preferred)
 	for _, rr := range additional {
-		// Check if this is an A record for our NS
 		if aRec, ok := rr.(*dns.A); ok {
 			if strings.EqualFold(aRec.Hdr.Name, nsName) {
 				return aRec.A.String()
 			}
 		}
+	}
 
-		// Also check AAAA records
+	// Second pass: only if no IPv4 found, use IPv6
+	for _, rr := range additional {
 		if aaaaRec, ok := rr.(*dns.AAAA); ok {
 			if strings.EqualFold(aaaaRec.Hdr.Name, nsName) {
 				return aaaaRec.AAAA.String()

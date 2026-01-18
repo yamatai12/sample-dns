@@ -2,6 +2,7 @@ package dns
 
 import (
 	"log"
+	"strings"
 
 	"github.com/miekg/dns"
 )
@@ -25,15 +26,9 @@ func (h *Handler) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 	msg.Authoritative = false
 	msg.RecursionAvailable = true
 
-	// Log the query
-	if len(r.Question) > 0 {
-		q := r.Question[0]
-		log.Printf("[Handler] Received query: %s (type %d) from %s", q.Name, q.Qtype, w.RemoteAddr())
-	}
-
 	// Validate query
 	if len(r.Question) == 0 {
-		log.Printf("[Handler] Invalid query: no questions")
+		logDebug("[Handler] Invalid query: no questions")
 		msg.Rcode = dns.RcodeFormatError
 		w.WriteMsg(msg)
 		return
@@ -41,9 +36,13 @@ func (h *Handler) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 
 	q := r.Question[0]
 
+	// Log the query in concise format
+	qtype := dns.TypeToString[q.Qtype]
+	logInfo("Query: %s %s", qtype, q.Name)
+
 	// Only handle A and AAAA records
 	if q.Qtype != dns.TypeA && q.Qtype != dns.TypeAAAA {
-		log.Printf("[Handler] Unsupported query type: %d", q.Qtype)
+		log.Printf("[ERROR] Unsupported query type: %d", q.Qtype)
 		msg.Rcode = dns.RcodeNotImplemented
 		w.WriteMsg(msg)
 		return
@@ -52,7 +51,7 @@ func (h *Handler) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 	// Resolve the query
 	records, err := h.resolver.Resolve(q.Name, q.Qtype)
 	if err != nil {
-		log.Printf("[Handler] Resolution failed for %s: %v", q.Name, err)
+		log.Printf("[ERROR] %s: %v", q.Name, err)
 
 		if err == ErrNXDOMAIN {
 			msg.Rcode = dns.RcodeNameError
@@ -67,10 +66,23 @@ func (h *Handler) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 	msg.Answer = records
 	msg.Rcode = dns.RcodeSuccess
 
-	log.Printf("[Handler] Successfully resolved %s with %d answers", q.Name, len(records))
+	// Log the result in concise format
+	if len(records) > 0 {
+		var ips []string
+		for _, rr := range records {
+			if a, ok := rr.(*dns.A); ok {
+				ips = append(ips, a.A.String())
+			} else if aaaa, ok := rr.(*dns.AAAA); ok {
+				ips = append(ips, aaaa.AAAA.String())
+			}
+		}
+		if len(ips) > 0 {
+			logInfo("Result: %s -> %s", q.Name, strings.Join(ips, ", "))
+		}
+	}
 
 	// Write response
 	if err := w.WriteMsg(msg); err != nil {
-		log.Printf("[Handler] Failed to write response: %v", err)
+		log.Printf("[ERROR] Failed to write response: %v", err)
 	}
 }
