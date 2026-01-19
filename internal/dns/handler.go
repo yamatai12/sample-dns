@@ -1,6 +1,7 @@
 package dns
 
 import (
+	"fmt"
 	"log"
 	"strings"
 
@@ -36,8 +37,8 @@ func (h *Handler) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 
 	q := r.Question[0]
 
-	// Only handle A and AAAA records
-	if q.Qtype != dns.TypeA && q.Qtype != dns.TypeAAAA {
+	// Only handle A, AAAA, and MX records
+	if q.Qtype != dns.TypeA && q.Qtype != dns.TypeAAAA && q.Qtype != dns.TypeMX {
 		// サポート外のクエリタイプは静かに処理（ログを出さない）
 		logDebug("[Handler] Unsupported query type %d for %s, returning NotImplemented", q.Qtype, q.Name)
 		msg.Rcode = dns.RcodeNotImplemented
@@ -69,16 +70,20 @@ func (h *Handler) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 
 	// Log the result in concise format
 	if len(records) > 0 {
-		var ips []string
+		var results []string
 		for _, rr := range records {
-			if a, ok := rr.(*dns.A); ok {
-				ips = append(ips, a.A.String())
-			} else if aaaa, ok := rr.(*dns.AAAA); ok {
-				ips = append(ips, aaaa.AAAA.String())
+			switch rec := rr.(type) {
+			case *dns.A:
+				results = append(results, rec.A.String())
+			case *dns.AAAA:
+				results = append(results, rec.AAAA.String())
+			case *dns.MX:
+				// Format: "preference exchange"
+				results = append(results, fmt.Sprintf("%d %s", rec.Preference, rec.Mx))
 			}
 		}
-		if len(ips) > 0 {
-			logInfo("Result: %s -> %s", q.Name, strings.Join(ips, ", "))
+		if len(results) > 0 {
+			logInfo("Result: %s -> %s", q.Name, strings.Join(results, ", "))
 		}
 	}
 

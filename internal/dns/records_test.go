@@ -182,3 +182,96 @@ func TestRecordToRR(t *testing.T) {
 		t.Errorf("Expected TTL 300, got %d", aRec.Hdr.Ttl)
 	}
 }
+
+func TestDNSRecordValidate_MX(t *testing.T) {
+	tests := []struct {
+		name    string
+		record  DNSRecord
+		wantErr bool
+	}{
+		{
+			name: "valid MX record",
+			record: DNSRecord{
+				Domain: "example.com.",
+				Type:   dns.TypeMX,
+				Value:  "10 mail.example.com.",
+				TTL:    300,
+			},
+			wantErr: false,
+		},
+		{
+			name: "MX with high preference",
+			record: DNSRecord{
+				Domain: "example.com.",
+				Type:   dns.TypeMX,
+				Value:  "65535 mail.example.com.",
+				TTL:    300,
+			},
+			wantErr: false,
+		},
+		{
+			name: "invalid MX - missing exchange",
+			record: DNSRecord{
+				Domain: "example.com.",
+				Type:   dns.TypeMX,
+				Value:  "10",
+				TTL:    300,
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid MX - non-numeric preference",
+			record: DNSRecord{
+				Domain: "example.com.",
+				Type:   dns.TypeMX,
+				Value:  "abc mail.example.com.",
+				TTL:    300,
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid MX - exchange without trailing dot",
+			record: DNSRecord{
+				Domain: "example.com.",
+				Type:   dns.TypeMX,
+				Value:  "10 mail.example.com",
+				TTL:    300,
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.record.Validate()
+			if (err != nil) != tt.wantErr {
+				t.Errorf("Validate() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestDNSRecordToRR_MX(t *testing.T) {
+	record := DNSRecord{
+		Domain: "example.com.",
+		Type:   dns.TypeMX,
+		Value:  "10 mail.example.com.",
+		TTL:    300,
+	}
+
+	rr := record.ToRR()
+	mx, ok := rr.(*dns.MX)
+	if !ok {
+		t.Fatalf("ToRR() did not return *dns.MX")
+	}
+
+	if mx.Preference != 10 {
+		t.Errorf("MX Preference = %d, want 10", mx.Preference)
+	}
+	if mx.Mx != "mail.example.com." {
+		t.Errorf("MX Exchange = %s, want mail.example.com.", mx.Mx)
+	}
+	if mx.Hdr.Ttl != 300 {
+		t.Errorf("MX TTL = %d, want 300", mx.Hdr.Ttl)
+	}
+}

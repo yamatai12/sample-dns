@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/miekg/dns"
@@ -19,8 +21,8 @@ var (
 // DNSRecord represents a manually configured DNS record
 type DNSRecord struct {
 	Domain string `json:"domain"` // Fully qualified domain name
-	Type   uint16 `json:"type"`   // dns.TypeA or dns.TypeAAAA
-	Value  string `json:"value"`  // IP address
+	Type   uint16 `json:"type"`   // dns.TypeA, dns.TypeAAAA, or dns.TypeMX
+	Value  string `json:"value"`  // IP address (A/AAAA) or "preference exchange" (MX)
 	TTL    uint32 `json:"ttl"`    // Time to live in seconds
 }
 
@@ -37,24 +39,50 @@ func (r *DNSRecord) Validate() error {
 	}
 
 	// Check record type
-	if r.Type != dns.TypeA && r.Type != dns.TypeAAAA {
-		return fmt.Errorf("unsupported record type: %d (only A and AAAA supported)", r.Type)
+	if r.Type != dns.TypeA && r.Type != dns.TypeAAAA && r.Type != dns.TypeMX {
+		return fmt.Errorf("unsupported record type: %d (only A, AAAA, and MX supported)", r.Type)
 	}
 
-	// Check IP address
-	ip := net.ParseIP(r.Value)
-	if ip == nil {
-		return ErrInvalidIP
-	}
-
-	// Validate IP type matches record type
-	if r.Type == dns.TypeA {
-		if ip.To4() == nil {
-			return fmt.Errorf("type A record requires IPv4 address")
+	// Type-specific validation
+	switch r.Type {
+	case dns.TypeA:
+		// Validate IPv4
+		ip := net.ParseIP(r.Value)
+		if ip == nil || ip.To4() == nil {
+			return fmt.Errorf("type A record requires valid IPv4 address")
 		}
-	} else if r.Type == dns.TypeAAAA {
-		if ip.To4() != nil {
-			return fmt.Errorf("type AAAA record requires IPv6 address")
+
+	case dns.TypeAAAA:
+		// Validate IPv6
+		ip := net.ParseIP(r.Value)
+		if ip == nil || ip.To4() != nil {
+			return fmt.Errorf("type AAAA record requires valid IPv6 address")
+		}
+
+	case dns.TypeMX:
+		// Validate MX record format: "preference exchange"
+		parts := strings.Fields(r.Value)
+		if len(parts) != 2 {
+			return fmt.Errorf("MX record value must be 'preference exchange' format (e.g., '10 mail.example.com.')")
+		}
+
+		// Validate preference (uint16)
+		pref, err := strconv.ParseUint(parts[0], 10, 16)
+		if err != nil {
+			return fmt.Errorf("MX preference must be a number 0-65535: %v", err)
+		}
+		if pref > 65535 {
+			return fmt.Errorf("MX preference must be 0-65535")
+		}
+
+		// Validate exchange (FQDN)
+		exchange := parts[1]
+		if exchange == "" {
+			return fmt.Errorf("MX exchange cannot be empty")
+		}
+		// Ensure FQDN ends with dot
+		if !strings.HasSuffix(exchange, ".") {
+			return fmt.Errorf("MX exchange must be a fully qualified domain name ending with '.'")
 		}
 	}
 
@@ -68,7 +96,8 @@ func (r *DNSRecord) Validate() error {
 
 // ToRR converts DNSRecord to dns.RR (resource record)
 func (r *DNSRecord) ToRR() dns.RR {
-	if r.Type == dns.TypeA {
+	switch r.Type {
+	case dns.TypeA:
 		return &dns.A{
 			Hdr: dns.RR_Header{
 				Name:   r.Domain,
@@ -78,7 +107,8 @@ func (r *DNSRecord) ToRR() dns.RR {
 			},
 			A: net.ParseIP(r.Value).To4(),
 		}
-	} else if r.Type == dns.TypeAAAA {
+
+	case dns.TypeAAAA:
 		return &dns.AAAA{
 			Hdr: dns.RR_Header{
 				Name:   r.Domain,
@@ -88,7 +118,31 @@ func (r *DNSRecord) ToRR() dns.RR {
 			},
 			AAAA: net.ParseIP(r.Value).To16(),
 		}
+
+	case dns.TypeMX:
+		// Parse "preference exchange" format
+		parts := strings.Fields(r.Value)
+		if len(parts) != 2 {
+			return nil // Invalid format, should have been caught by Validate()
+		}
+
+		pref, err := strconv.ParseUint(parts[0], 10, 16)
+		if err != nil {
+			return nil
+		}
+
+		return &dns.MX{
+			Hdr: dns.RR_Header{
+				Name:   r.Domain,
+				Rrtype: dns.TypeMX,
+				Class:  dns.ClassINET,
+				Ttl:    r.TTL,
+			},
+			Preference: uint16(pref),
+			Mx:         parts[1],
+		}
 	}
+
 	return nil
 }
 
